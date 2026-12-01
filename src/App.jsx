@@ -3,23 +3,35 @@ import { useState, useEffect } from "react";
 import { supabase } from "./supabaseClient";
 import "./App.css";
 import AdminLogin from "./AdminLogin";
+import emailjs from "@emailjs/browser";
 
 function App() {
   const [adminUser, setAdminUser] = useState(null);
   const [adminChecked, setAdminChecked] = useState(false);
   const [bookings, setBookings] = useState([]);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [availableRooms, setAvailableRooms] = useState(null);
+const [availabilityMessage, setAvailabilityMessage] = useState("");
+const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
+const [availabilityError, setAvailabilityError] = useState("");
+  const filteredBookings = bookings.filter((booking) =>
+    booking.guest_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    booking.email?.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
   const totalBookings = bookings.length;
-const pendingBookings = bookings.filter(
-  (booking) => booking.status === "Pending"
-).length;
+  const pendingBookings = bookings.filter(
+    (booking) => booking.status === "Pending"
+  ).length;
 
-const approvedBookings = bookings.filter(
-  (booking) => booking.status === "Approved"
-).length;
+  const approvedBookings = bookings.filter(
+    (booking) => booking.status === "Approved"
+  ).length;
 
-const rejectedBookings = bookings.filter(
-  (booking) => booking.status === "Rejected"
-).length;
+  const rejectedBookings = bookings.filter(
+    (booking) => booking.status === "Rejected"
+  ).length;
+
   const [bookingsLoading, setBookingsLoading] = useState(true);
 
   useEffect(() => {
@@ -38,6 +50,35 @@ const rejectedBookings = bookings.filter(
       listener.subscription.unsubscribe();
     };
   }, []);
+
+  const handleCheckStatus = async (e) => {
+    e.preventDefault();
+    setStatusResult([]);
+    setStatusError("");
+    setIsCheckingStatus(true);
+
+    const { data, error } = await supabase.rpc(
+      "check_bookings_by_email",
+      {
+        p_email: statusEmail.trim(),
+      }
+    );
+
+    setIsCheckingStatus(false);
+
+    if (error) {
+      console.error(error);
+      setStatusError("Unable to check booking status. Please try again.");
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      setStatusError("No bookings found for this email address.");
+      return;
+    }
+
+    setStatusResult(data);
+  };
 
   useEffect(() => {
     const fetchBookings = async () => {
@@ -60,31 +101,69 @@ const rejectedBookings = bookings.filter(
     };
 
     fetchBookings();
-  }, [adminUser]);  
+  }, [adminUser]);
 
   // UPDATE BOOKING STATUS
-  const updateBookingStatus = async (bookingId, newStatus) => {
-    const { error } = await supabase
-      .from("bookings")
-      .update({ status: newStatus })
-      .eq("id", bookingId);
+  
+const updateBookingStatus = async (bookingId, newStatus) => {
+  const booking = bookings.find((item) => item.id === bookingId);
 
-    if (error) {
-      console.error("Error updating booking:", error.message);
-      alert("Failed to update booking status.");
-      return;
+  const { data, error } = await supabase
+    .from("bookings")
+    .update({ status: newStatus })
+    .eq("id", bookingId)
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    console.error("Error updating booking:", error.message);
+    alert(`Failed to update booking: ${error.message}`);
+    return;
+  }
+
+  if (!data) {
+    alert("No booking was updated. Please refresh and try again.");
+    return;
+  }
+
+  setBookings((previousBookings) =>
+    previousBookings.map((item) =>
+      item.id === bookingId ? { ...item, status: newStatus } : item
+    )
+  );
+
+  if (booking && (newStatus === "Approved" || newStatus === "Rejected")) {
+    const emailMessage =
+      newStatus === "Approved"
+        ? "Your booking has been APPROVED. We look forward to welcoming you!"
+        : "Your booking has been REJECTED. We sincerely apologize for the inconvenience.";
+
+    try {
+      await emailjs.send(
+        import.meta.env.VITE_EMAILJS_SERVICE_ID,
+        import.meta.env.VITE_EMAILJS_TEMPLATE_ID,
+        {
+          email: booking.email,
+          guest_name: booking.guest_name,
+          room_type: booking.room_type,
+          check_in: booking.check_in,
+          check_out: booking.check_out,
+          guests: booking.guests,
+          message: emailMessage,
+        },
+        import.meta.env.VITE_EMAILJS_PUBLIC_KEY
+      );
+
+      alert(`Booking ${newStatus.toLowerCase()} and notification email sent!`);
+    } catch (emailError) {
+      console.error("Email error:", emailError);
+      alert(`Booking ${newStatus.toLowerCase()}, but email could not be sent.`);
     }
-
-    setBookings((previousBookings) =>
-      previousBookings.map((booking) =>
-        booking.id === bookingId
-          ? { ...booking, status: newStatus }
-          : booking
-      )
-    );
-
+  } else {
     alert(`Booking ${newStatus.toLowerCase()} successfully!`);
-  };
+  }
+};
+
 
   // BOOKING FORM STATES
   const [checkIn, setCheckIn] = useState("");
@@ -92,12 +171,57 @@ const rejectedBookings = bookings.filter(
   const [guests, setGuests] = useState("1 Guest");
   const [bookingMessage, setBookingMessage] = useState("");
   const [guestName, setGuestName] = useState("");
+  const [statusEmail, setStatusEmail] = useState("");
+  const [statusResult, setStatusResult] = useState([]);
+  const [statusError, setStatusError] = useState("");
+  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [roomType, setRoomType] = useState("Deluxe Room");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const today = new Date().toISOString().split("T")[0];
+
+  const checkRoomAvailability = async () => {
+  if (!checkIn || !checkOut) {
+    setAvailabilityMessage("Please select check-in and check-out dates.");
+    setAvailableRooms(null);
+    return;
+  }
+
+  if (checkOut <= checkIn) {
+    setAvailabilityMessage("Check-out must be after check-in.");
+    setAvailableRooms(null);
+    return;
+  }
+
+  setIsCheckingAvailability(true);
+  setAvailabilityMessage("");
+  setAvailabilityError("");
+  setAvailableRooms(null);
+
+  try {
+    const { data, error } = await supabase.rpc(
+      "check_room_availability",
+      {
+        p_room_type: roomType,
+        p_check_in: checkIn,
+        p_check_out: checkOut,
+      }
+    );
+
+    if (error) {
+      throw error;
+    }
+
+    setAvailableRooms(data);
+  } catch (error) {
+    console.error("Availability check error:", error.message);
+    setAvailabilityError("Unable to check room availability.");
+  } finally {
+    setIsCheckingAvailability(false);
+  }
+};
 
   // SUBMIT BOOKING
   const handleBooking = async () => {
@@ -181,29 +305,28 @@ const rejectedBookings = bookings.filter(
       <div className="admin-dashboard">
         <h1>Grand Horizon Hotel</h1>
         <h2>Administrator Dashboard</h2>
+
         <div className="stats-container">
+          <div className="stat-card">
+            <h3>Total Bookings</h3>
+            <p>{totalBookings}</p>
+          </div>
 
-  <div className="stat-card">
-    <h3>Total Bookings</h3>
-    <p>{totalBookings}</p>
-  </div>
+          <div className="stat-card">
+            <h3>Pending Bookings</h3>
+            <p>{pendingBookings}</p>
+          </div>
 
-  <div className="stat-card">
-    <h3>Pending Bookings</h3>
-    <p>{pendingBookings}</p>
-  </div>
+          <div className="stat-card">
+            <h3>Approved Bookings</h3>
+            <p>{approvedBookings}</p>
+          </div>
 
-  <div className="stat-card">
-    <h3>Approved Bookings</h3>
-    <p>{approvedBookings}</p>
-  </div>
-
-  <div className="stat-card">
-    <h3>Rejected Bookings</h3>
-    <p>{rejectedBookings}</p>
-  </div>
-
-</div>
+          <div className="stat-card">
+            <h3>Rejected Bookings</h3>
+            <p>{rejectedBookings}</p>
+          </div>
+        </div>
 
         <p>Welcome, {adminUser.email}</p>
 
@@ -216,15 +339,44 @@ const rejectedBookings = bookings.filter(
           Logout
         </button>
 
+        <div className="dashboard-summary">
+          <div className="summary-card total">
+            <h3>Total Bookings</h3>
+            <p>{totalBookings}</p>
+          </div>
+
+          <div className="summary-card pending">
+            <h3>Pending</h3>
+            <p>{pendingBookings}</p>
+          </div>
+
+          <div className="summary-card approved">
+            <h3>Approved</h3>
+            <p>{approvedBookings}</p>
+          </div>
+
+          <div className="summary-card rejected">
+            <h3>Rejected</h3>
+            <p>{rejectedBookings}</p>
+          </div>
+        </div>
+
         <h2>Booking Requests</h2>
+        <input
+          type="text"
+          placeholder="Search by guest name or email..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="booking-search"
+        />
 
         {bookingsLoading ? (
           <p>Loading bookings...</p>
-        ) : bookings.length === 0 ? (
+        ) : filteredBookings.length === 0 ? (
           <p>No booking requests found.</p>
         ) : (
           <div className="booking-list">
-            {bookings.map((booking) => (
+            {filteredBookings.map((booking) => (
               <div className="booking-card" key={booking.id}>
                 <h3>{booking.guest_name}</h3>
 
@@ -253,10 +405,10 @@ const rejectedBookings = bookings.filter(
                 </p>
 
                 <p>
-                <strong>Status:</strong>{" "}
-                <span className={`booking-status ${booking.status.toLowerCase()}`}>
-                {booking.status}
-                </span>
+                  <strong>Status:</strong>{" "}
+                  <span className={`booking-status ${booking.status.toLowerCase()}`}>
+                    {booking.status}
+                  </span>
                 </p>
 
                 <p>
@@ -279,6 +431,17 @@ const rejectedBookings = bookings.filter(
                       }
                     >
                       Reject
+                    </button>
+
+                    <button
+                      className="view-details-btn"
+                      onClick={() =>
+                        alert(
+                          `Guest: ${booking.guest_name}\nEmail: ${booking.email}\nPhone: ${booking.phone}\nRoom: ${booking.room_type}\nCheck-in: ${booking.check_in}\nCheck-out: ${booking.check_out}\nGuests: ${booking.guests}`
+                        )
+                      }
+                    >
+                      View Details
                     </button>
                   </div>
                 )}
@@ -309,14 +472,14 @@ const rejectedBookings = bookings.filter(
           <a href="#facilities">Facilities</a>
           <a href="#gallery">Gallery</a>
           <a href="#contact">Contact</a>
+          <a href="#check-booking">Check Booking Status</a>
         </nav>
 
         <a href="#booking" className="nav-book">
           Book Now
         </a>
       </header>
-
-      {/* ROOMS SECTION */}
+            {/* ROOMS SECTION */}
       <section className="rooms-section" id="rooms">
         <div className="rooms-heading">
           <p className="section-label">ACCOMMODATION</p>
@@ -525,8 +688,7 @@ const rejectedBookings = bookings.filter(
           </div>
         </div>
       </section>
-
-      {/* CONTACT SECTION */}
+            {/* CONTACT SECTION */}
       <section className="contact-section" id="contact">
         <div className="contact-heading">
           <p className="section-label">GET IN TOUCH</p>
@@ -566,23 +728,6 @@ const rejectedBookings = bookings.filter(
               </div>
             </div>
           </div>
-
-          <form className="contact-form">
-            <div className="form-row">
-              <input type="text" placeholder="Your Name" required />
-              <input type="email" placeholder="Your Email" required />
-            </div>
-
-            <input type="text" placeholder="Subject" required />
-
-            <textarea
-              placeholder="Write your message here..."
-              rows="6"
-              required
-            ></textarea>
-
-            <button type="submit">Send Message</button>
-          </form>
         </div>
       </section>
 
@@ -672,12 +817,50 @@ const rejectedBookings = bookings.filter(
           <label>CHECK OUT</label>
           <input
             type="date"
-            min={checkIn || today}
+            min={
+              checkIn
+                ? new Date(new Date(checkIn).getTime() + 86400000)
+                    .toISOString()
+                    .split("T")[0]
+                : today
+            }
             value={checkOut}
             onChange={(e) => setCheckOut(e.target.value)}
           />
         </div>
+        
+        <div className="booking-item">
+  <button
+    type="button"
+    className="booking-button"
+    onClick={checkRoomAvailability}
+    disabled={isCheckingAvailability}
+  >
+    {isCheckingAvailability
+      ? "Checking Availability..."
+      : "Check Room Availability"}
+  </button>
 
+  {availableRooms !== null && (
+    <p className="booking-message">
+      {availableRooms > 0
+        ? `${availableRooms} ${roomType}(s) available for your selected dates.`
+        : "No rooms available for these dates."}
+    </p>
+  )}
+
+  {availabilityError && (
+    <p className="booking-message" role="alert">
+      {availabilityError}
+    </p>
+  )}
+
+  {availabilityMessage && (
+    <p className="booking-message">
+      {availabilityMessage}
+    </p>
+  )}
+</div>
         <div className="booking-item">
           <label>GUESTS</label>
           <select
@@ -693,17 +876,86 @@ const rejectedBookings = bookings.filter(
         </div>
 
         <button
-          className="booking-button"
-          onClick={handleBooking}
-          disabled={isSubmitting}
-        >
-          {isSubmitting ? "Submitting..." : "Submit Booking"}
-        </button>
+  className="booking-button"
+  onClick={handleBooking}
+  disabled={
+    isSubmitting ||
+    availableRooms === null ||
+    availableRooms === 0
+  }
+>
+  {isSubmitting
+    ? "Submitting..."
+    : availableRooms === null
+    ? "Check Availability First"
+    : availableRooms === 0
+    ? "No Rooms Available"
+    : "Submit Booking"}
+</button>
 
         {bookingMessage && (
           <p className="booking-message" role="status">
             {bookingMessage}
           </p>
+        )}
+      </section>
+            {/* CHECK BOOKING STATUS */}
+      <section id="check-booking" className="booking-section">
+        <h2>Check Your Booking Status</h2>
+        <p>Enter the email address you used when making your booking.</p>
+
+        <form onSubmit={handleCheckStatus}>
+          <input
+            type="email"
+            placeholder="Enter your email address"
+            value={statusEmail}
+            onChange={(e) => setStatusEmail(e.target.value)}
+            required
+          />
+
+          <button type="submit" disabled={isCheckingStatus}>
+            {isCheckingStatus ? "Checking..." : "Check Status"}
+          </button>
+        </form>
+
+        {statusError && (
+          <p className="booking-message" role="alert">
+            {statusError}
+          </p>
+        )}
+
+        {statusResult.length > 0 && (
+          <div className="booking-list">
+            {statusResult.map((booking, index) => (
+              <div
+                className="booking-card"
+                key={`${booking.created_at}-${index}`}
+              >
+                <h3>{booking.room_type}</h3>
+
+                <p>
+                  <strong>Check-in:</strong> {booking.check_in}
+                </p>
+
+                <p>
+                  <strong>Check-out:</strong> {booking.check_out}
+                </p>
+
+                <p>
+                  <strong>Status:</strong>{" "}
+                  <span
+                    className={`booking-status ${booking.status.toLowerCase()}`}
+                  >
+                    {booking.status}
+                  </span>
+                </p>
+
+                <p>
+                  <strong>Booking submitted:</strong> {booking.created_at}
+                </p>
+              </div>
+            ))}
+          </div>
         )}
       </section>
 
